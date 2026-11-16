@@ -21,6 +21,11 @@
 #   受信側は「何も来ていない」ので沈黙し、送信側は成功したと思う。両側に error が出ない。
 #   実例: 上記と同一事象。受信側 worker1 の context に当該 message は存在しなかった。
 #         その 1 通の不着が worker1 の 45 分の完全停止を生んだ。
+#   【2026-11-16 訂正】「入力欄に残った文」の多くは Claude Code の入力予測 (薄字 ESC[2m の
+#   ghost 表示) で、送った文ではない。人の入力でも残留便でもないので、代理送信しないこと。
+#   同日、送信前の C-c を廃止 (受信側の turn を中断し tool 却下に見せていた。7/7 時刻一致)。
+#   作業中の宛先へは text + C-m で queue され中断しない。入力中の文があれば待ち、
+#   AGENT_SEND_WAIT_SEC (既定 120 秒) を過ぎたら HELD を log して exit 3 (再送が必要)。
 #   ★止まった便は 復旧不能★: 入力欄に残った文は、後から C-m を送っても submit されない。
 #   C-c で消してから入力し直す通常経路でのみ動く。∴ 復旧は不可能で、★再送しか無い★。
 #   関連: 第 2 引数を二重引用符で囲まないと word splitting で最初の 1 語に切り詰められる
@@ -105,17 +110,37 @@ log_send() {
     echo "[$timestamp] $agent: SENT - \"$message\"" >> logs/send_log.txt
 }
 
+# 入力欄に人が打った文があるか (薄字の入力予測は除く)。あれば 0 を返す
+has_typed_input() {
+    local line
+    line=$(tmux capture-pane -ep -t "$1" | grep $'\xe2\x9d\xaf' | tail -1)
+    # 薄字区間 (ESC[2m ... ESC[0m/ESC[22m) を除き、残りの ANSI と ❯・空白を除く
+    line=$(printf '%s' "$line" | perl -pe 's/\e\[2m.*?(\e\[0m|\e\[22m|$)//g; s/\e\[[0-9;]*m//g; s/\x{e2}\x{9d}\x{af}//g; s/\xc2\xa0//g; s/\s+//g')
+    [[ -n "$line" ]]
+}
+
 # メッセージ送信
 send_message() {
     local target="$1"
     local message="$2"
     
     echo "📤 送信中: $target ← '$message'"
-    
-    # Claude Codeのプロンプトを一度クリア
-    tmux send-keys -t "$target" C-c
-    sleep 0.3
-    
+
+    # 2026-11-16: C-c は送らない。C-c は宛先が作業中だと turn を中断し、
+    # tool 実行中なら「user が却下した」に見える (PRESIDENT で 7/7 時刻一致を実測)。
+    # 作業中の宛先には text + C-m で送れば queue され、中断せずに届く (実測)。
+    # 入力欄に人が打ちかけの文があれば、送らずに待つ (混ざる・消すのを防ぐ)。
+    # 薄字 (ESC[2m) の入力予測は人の入力ではないので無視する (上書きで消える)。
+    local waited=0
+    while has_typed_input "$target"; do
+        if [[ $waited -ge ${AGENT_SEND_WAIT_SEC:-120} ]]; then
+            echo "⏸ 送信保留: $target の入力欄に入力中の文があります (${waited}s 待機)"
+            return 3
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+
     # メッセージ送信
     tmux send-keys -t "$target" "$message"
     sleep 2
@@ -179,8 +204,11 @@ main() {
     log_attempt "$agent_name" "$message"
 
     # メッセージ送信
-    send_message "$target" "$message"
-    
+    if ! send_message "$target" "$message"; then
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] $agent_name: HELD - 入力欄に入力中の文があり未送信" >> logs/send_log.txt
+        exit 3
+    fi
+
     # ログ記録
     log_send "$agent_name" "$message"
     
