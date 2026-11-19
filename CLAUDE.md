@@ -31,5 +31,12 @@ PRESIDENT → boss1 → workers → boss1 → PRESIDENT
 
 instruction で埋まらない「自発的に矛盾に気づく力」は process で補う: codex 査読・boss1 多重 view・triple-grounding・transcript grep。検証段階を「時間がかかるから」と省略しないことが最大の補償機構。
 
+## cargo は同時に 1 班だけ（必須、2026-11-16 oomd 全停止を受けて）
+- `~/.cargo/config.toml` に `[build] jobs = 6`（RAM 15G / 28 スレッド。jobs=8 の cold build で rustc 合計 8.1G を実測し 6 に）
+- cargo を走らせるのは同時に 1 班だけ。boss1 が GO を出した 1 人だけが `flock tmp/cargo.lock` 付きで実行し、終了を boss1 に報告してから次の GO
+- 開始前に `free -g` と `df` を確認、available 10G 未満なら始めない
+- link の多い job（`build --examples` / `test --no-run` / `test --workspace` / doctest）は `-j 2`（2026-11-17 15:08 に 9G 上限の scope 内の回収 stall から oomd が worker pane 2 枚を kill）。cargo-peak.sh の memory.pressure avg10 が 30 を超えた job は次から `-j 1`
+- `cargo fmt --all` は compile しない（rustfmt のみ）ので同時 1 班の規則の外。commit の前に毎回流す（2026-11-17 夜、cargo なしで書いた file の fmt 落ちを CI env で 3 回捕捉）
+
 ## 並走時の worktree 隔離（必須）
 複数 worker が同一プロジェクトで並走する場合、git working tree の共有は禁止。各 worker は `git worktree add ../[project]-track{N} track{N}/[topic]` で別ディレクトリに隔離して作業する。詳細は @instructions/boss.md の '作業ディレクトリ管理 / worktree 隔離プロトコル' を参照。
